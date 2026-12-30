@@ -11,7 +11,7 @@
 ## 구조
 
 - `index.html`: 링크를 받아 a-Shell을 여는 페이지
-- `bookmark.js`: 사파리 책갈피로 실행해, 로그인하거나 재생한 페이지에서 영상 주소와 이미지를 찾는 코드
+- `bookmark.js`: 사파리 북마크로 실행해, 로그인하거나 재생한 페이지에서 영상 주소와 이미지를 찾는 코드
 - `save.py`: a-Shell 안에서 yt-dlp와 gallery-dl로 파일을 받는 스크립트
 
 받은 파일은 파일 앱의 a-Shell > LinkSave > new에 있고, 다음 실행 때 old로 옮겨져 7일 뒤 지워집니다.
