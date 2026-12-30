@@ -22,7 +22,14 @@
     const all = [...srcset.matchAll(/(\S+)(?:\s+([\d.]+)[wx])?\s*(?:,\s+|,?$)/g)];
     return all.sort((a, b) => (b[2] || 1) - (a[2] || 1))[0]?.[1].replace(/,$/, '');
   }
+  function remember(url, kind, ref, area, priority) {
+    if (!url) return;
+    const score = area * 10 + priority;
+    if (!videos.has(url) || videos.get(url).score < score)
+      videos.set(url, {kind, ref, score});
+  }
   function collect() {
+    videos.clear();
     for (const [doc, win] of documents()) {
       if (!doc?.querySelectorAll) continue;
       const base = doc.baseURI;
@@ -33,20 +40,24 @@
         const u = absolute((img.srcset && biggest(img.srcset)) || lazy || img.currentSrc || img.src, base);
         if (u && !/\.(svg|ico)$/.test(path(u))) if (!images.has(u)) images.set(u, img);
       }
+      const ref = doc.location.href;
+      let area = 0;
       for (const v of doc.querySelectorAll('video')) {
+        const size = v.clientWidth * v.clientHeight;
+        area = Math.max(area, size);
         for (const s of [v.currentSrc, v.src, ...[...v.querySelectorAll('source')].map(x => x.src)]) {
           const u = s && absolute(s, base);
-          if (u) videos.set(u, '재생 중인 영상');
+          remember(u, !v.paused && s === v.currentSrc ? '재생 중' : '영상 파일', ref, size, s === v.currentSrc ? 5 : 2);
         }
       }
       for (const e of win.performance.getEntriesByType('resource')) {
         const u = absolute(e.name, base);
-        if (u && (isStream(u) || isFile(u)) && !videos.has(u)) videos.set(u, isStream(u) ? '스트리밍 영상' : '영상 파일');
+        if (u && (isStream(u) || isFile(u))) remember(u, isStream(u) ? '스트리밍' : '영상 파일', ref, area, isStream(u) ? 4 : 1);
       }
       for (const f of doc.querySelectorAll('iframe[src]')) {
         const u = absolute(f.src, base);
         let inside = false; try { inside = !!f.contentDocument; } catch {}
-        if (u && !inside && !videos.has(u) && (f.allowFullscreen || /embed|player|video/i.test(u))) videos.set(u, 'frame');
+        if (u && (f.allowFullscreen || /embed|player|video/i.test(u))) remember(u, 'frame', ref, inside ? 0 : f.clientWidth * f.clientHeight, 0);
       }
     }
   }
@@ -139,7 +150,7 @@
     return go;
   }
 
-  async function videoButton([u, kind], label) {
+  async function videoButton([u, {ref}], label) {
     if (canShare && isFile(u) && new URL(u).origin === location.origin) {
       const b = el('button', main, label); // 같은 사이트의 파일은 로그인된 상태 그대로 받는다
       b.onclick = async () => {
@@ -148,12 +159,12 @@
           const blob = await get(u);
           const ext = blob.type === 'video/quicktime' ? 'mov' : blob.type.split('/')[1];
           show(shareNow([new File([blob], 'video.' + ext, {type: blob.type})], '사진 앱에 저장'));
-        } catch { const a = el('a', main, 'a-Shell로 저장'); a.href = await appLink({r: location.href, v: [u]}); show(a); }
+        } catch { const a = el('a', main, 'a-Shell로 저장'); a.href = await appLink({r: ref, v: [u]}); show(a); }
       };
       return b;
     }
     const a = el('a', main, label);
-    a.href = await appLink({r: location.href, v: [u]});
+    a.href = await appLink({r: ref, v: [u]});
     return a;
   }
 
@@ -201,22 +212,25 @@
   }
 
   async function home() {
-    const list = [...videos].slice(0, 8), items = [];
+    const list = [...videos].sort((a,b) => b[1].score - a[1].score), items = [];
+    const frame = list.find(v => v[1].kind === 'frame');
     if (list.length) {
       items.push(await videoButton(list[0], '영상 저장'));
       if (list.length > 1) {
         const other = el('button', small, `다른 영상 ${list.length - 1}개 보기`);
-        other.onclick = async () => show(...await Promise.all(list.map((v, n) => videoButton(v, `영상 ${n + 1} (${new URL(v[0]).hostname})`))));
+        other.onclick = async () => show(...await Promise.all(list.map((v, n) => videoButton(v, `영상 ${n + 1} (${v[1].kind === 'frame' ? '플레이어' : v[1].kind} · ${new URL(v[0]).hostname})`))));
         items.push(other);
       }
-      if (list[0][1] === 'frame') {
+      if (frame) {
         const a = el('a', small, '안 되면: 플레이어만 열어 재생한 뒤 다시 누르기');
-        a.href = list[0][0]; items.push(a);
+        a.href = frame[0]; a.target = '_blank'; a.rel = 'noopener'; items.push(a);
       }
     }
     if (images.size) { const b = el('button', main, '이미지 합쳐서 저장'); b.onclick = saveImages; items.push(b); }
     if (!items.length) items.push(el('p', small, '저장할 것을 찾지 못했습니다. 영상은 재생한 뒤 다시 눌러 주세요.'));
-    show(...items);
+    const refresh = el('button', small, '영상 재생 후 다시 찾기');
+    refresh.onclick = () => { collect(); home(); };
+    show(...items, refresh);
   }
 
   collect();

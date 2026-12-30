@@ -39,7 +39,7 @@ ol{margin:12px 0 0;padding-left:22px}li{margin:4px 0}
   <p>무료 앱 a-Shell을 설치하고 이 페이지로 돌아오세요. 첫 저장은 몇 분 걸립니다.</p>
   <a class="btn" href="https://apps.apple.com/app/a-shell/id1473805438">a-Shell 설치</a>
 </details>
-<details>
+<details id="guide">
   <summary>로그인하거나 재생해야 나오는 페이지</summary>
   <p>사파리에 ‘저장’ 즐겨찾기를 한 번 만들어 두고, 그 페이지에서 누르세요.</p>
   <button type="button" id="copy">1. 코드 복사</button>
@@ -70,6 +70,17 @@ async function save(flag = '') {
   if (!$('url').value.trim()) try { $('url').value = await navigator.clipboard.readText(); } catch {}
   const link = $('url').value.match(/https?:\/\/[^\s<>"']+/)?.[0];
   if (!link) { $('url').value = ''; say('먼저 링크를 복사하거나 위 칸에 붙여넣어 주세요.', true); $('url').focus(); return; }
+  let target;
+  try { target = new URL(link); } catch { return say('링크 주소를 확인해 주세요.', true); }
+  const top = /(^|\.)toptoon\.com$/.test(target.hostname) && target.pathname.startsWith('/comic/ep_view/');
+  const player = /(^|\.)darkgg12\.com$/.test(target.hostname) && target.pathname.startsWith('/kor/');
+  if (!flag && (top || player)) {
+    $('guide').open = true;
+    say(top
+      ? 'a-Shell은 사파리 로그인을 공유하지 않습니다. 사파리에서 로그인 후 저장이 허용된 이미지만 ‘저장’ 즐겨찾기로 시도하세요. 보호된 회차는 지원하지 않습니다.'
+      : '사파리에서 본문 영상을 재생한 뒤 ‘저장’ 즐겨찾기를 누르세요. 목록에 없으면 ‘영상 재생 후 다시 찾기’를 누르세요.');
+    return;
+  }
   // 링크의 특수문자가 명령으로 해석되지 않도록 base64url로 넘긴다.
   const code = btoa(String.fromCharCode(...new TextEncoder().encode(link))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   say('a-Shell을 여는 중입니다. 열리지 않으면 아래에서 앱을 먼저 설치해 주세요.');
@@ -79,7 +90,7 @@ $('form').onsubmit = e => { e.preventDefault(); $('url').blur(); save(); };
 document.querySelectorAll('[data-flag]').forEach(b => b.onclick = () => save(b.dataset.flag));
 $('update').onclick = () => run('-u');
 // 북마크 코드를 미리 받아 둬야 버튼을 누른 순간 바로 복사할 수 있다.
-const bookmark = fetch('bookmark.js').then(r => { if (!r.ok) throw 0; return r.text(); })
+const bookmark = fetch('bookmark.js', {cache:'no-cache'}).then(r => { if (!r.ok) throw 0; return r.text(); })
   .then(t => 'javascript:' + encodeURIComponent(t.replace(/^\s*\/\/.*$/gm, '').replace('__SCRIPT__', script)));
 let bookmarkCode = ''; bookmark.then(t => bookmarkCode = t).catch(() => {});
 $('copy').onclick = async () => {
