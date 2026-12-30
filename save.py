@@ -11,6 +11,7 @@ import argparse
 import base64
 import binascii
 import importlib
+import json
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ import site
 import subprocess
 import sys
 import time
+import zlib
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlparse
@@ -27,7 +29,7 @@ NEW = ROOT / "new"      # 이번에 받은 파일
 OLD = ROOT / "old"      # 지난번에 받은 파일. 7일 뒤 지운다.
 IMAGE_EXT = {"jpg", "jpeg", "png", "gif", "webp", "avif", "heic"}
 VIDEO_EXT = {"mp4", "mov", "m4v"}
-MAX_IMAGES = 60
+MAX_IMAGES = 300
 MIN_IMAGE_BYTES = 15_000  # 아이콘, 버튼 그림은 건너뛴다
 UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 "
       "(KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1")
@@ -105,7 +107,7 @@ def is_picture(info, *, incomplete=False):
         return "실시간 방송은 끝난 뒤에 받을 수 있습니다"
 
 
-def save_video(url, audio_only):
+def save_video(url, audio_only=False, referer=None):
     """실패하면 이유를, 성공하면 None을 돌려준다."""
     options = {
         "outtmpl": str(NEW / "%(title).60B_%(id).20B.%(ext)s"),
@@ -118,6 +120,10 @@ def save_video(url, audio_only):
         "format": (f"bv*{H264}+ba[ext=m4a]/b{H264}/b[ext=mp4]/bv*+ba/b/bv*"),
         "format_sort": ["res:1080", "vcodec:h264", "acodec:aac"],
     }
+    if referer:
+        site_root = "{0.scheme}://{0.netloc}".format(urlparse(referer))
+        options["http_headers"] = {"Referer": referer, "Origin": site_root, "User-Agent": UA}
+        options["outtmpl"] = str(NEW / f"video_{time.strftime('%m%d_%H%M%S')}_%(id).20B.%(ext)s")
     if audio_only:
         options["format"] = "ba[ext=m4a]/ba/b"
         options["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}]
@@ -221,7 +227,7 @@ def write_image(response, number, smallest):
     ext = {"jpeg": "jpg"}.get(kind[6:], kind[6:])
     if not kind.startswith("image/") or ext not in IMAGE_EXT or len(response.content) < smallest:
         return False
-    (NEW / f"photo_{time.strftime('%m%d_%H%M%S')}_{number:02}.{ext}").write_bytes(response.content)
+    (NEW / f"photo_{time.strftime('%m%d_%H%M%S')}_{number:03}.{ext}").write_bytes(response.content)
     return True
 
 
@@ -243,16 +249,36 @@ def save_page_images(url):
     links = [urljoin(page.url, s.strip()) for s in parser.found if s]
     links = [u for u in dict.fromkeys(links)
              if u.startswith("http") and extension(u) not in ("svg", "ico")][:MAX_IMAGES]
+    return save_images(links, page.url, MIN_IMAGE_BYTES)
+
+
+def save_images(links, referer, smallest=0):
     saved = 0
     for n, link in enumerate(links, 1):
-        print(f"\r사진 확인 중 {n}/{len(links)}", end="", flush=True)
+        print(f"\r사진 받는 중 {n}/{len(links)}", end="", flush=True)
         try:
-            saved += write_image(get(link, page.url), n, MIN_IMAGE_BYTES)
+            saved += write_image(get(link, referer), n, smallest)
         except requests.RequestException:
             pass
     if links:
         print()
     return saved
+
+
+def save_from_page(data):
+    """사파리 북마크(bookmark.js)가 찾은 주소들을 받는다. 실패한 이유를 돌려준다."""
+    referer = find_link(str(data.get("r")))
+    error = None
+    for url in filter(find_link, data.get("v") or []):
+        error = save_video(url, referer=referer) or error
+    images = [u for u in data.get("i") or [] if find_link(u)][:MAX_IMAGES]
+    if images:
+        saved = save_images(images, referer)
+        if saved < len(images):
+            error = f"사진 {len(images)}장 중 {len(images) - saved}장은 사이트가 막아 받지 못했습니다."
+            if saved:
+                print(error)
+    return error
 
 
 # ---------- 실행 ----------
@@ -262,17 +288,22 @@ def explain(error):
     if "not a bot" in e:
         return "유튜브가 잠시 막았습니다. 와이파이와 데이터를 바꿔 보거나 나중에 다시 해 주세요."
     if any(w in e for w in ("login", "log in", "sign in", "private", "cookies")):
-        return "로그인해야 볼 수 있는 게시물이라 받을 수 없습니다."
+        return "로그인해야 볼 수 있는 게시물입니다. 사파리에서 로그인한 뒤 '저장' 북마크를 써 보세요."
     if "drm" in e:
         return "DRM으로 보호된 영상이라 받을 수 없습니다."
     if error and "unsupported url" not in e:
         return f"받지 못했습니다: {error}\n계속 안 되면 웹페이지의 '업데이트' 버튼을 눌러 보세요."
-    return "이 링크에서 동영상이나 사진을 찾지 못했습니다."
+    return "이 링크에서 동영상이나 사진을 찾지 못했습니다. 사파리에서 재생한 뒤 '저장' 북마크를 써 보세요."
 
 
 def hand_over(files):
     """아이폰 공유 창을 띄운다. 거기서 '비디오 저장'이나 '이미지 저장'을 고르면 사진 앱에 들어간다."""
     if not IS_IOS:
+        return
+    if len(files) > 3:
+        print("\n파일 앱이 열리면: 선택 > 모두 선택 > 공유 버튼 > 이미지 저장")
+        print("열리지 않으면 파일 앱에서 위 위치를 직접 여세요.")
+        os.system(f'open "shareddocuments://{NEW}"')
         return
     print("\n공유 창에서 '비디오 저장' 또는 '이미지 저장'을 누르세요. (소리는 '파일에 저장')")
     for n, f in enumerate(files, 1):
@@ -293,18 +324,33 @@ def simple_names():
             f.replace(NEW / name)
 
 
-def decode_link(text):
-    """웹페이지가 넘긴 base64url 링크."""
+def decode(text):
     try:
-        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode()
-    except (binascii.Error, UnicodeDecodeError):
-        return ""
+        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except binascii.Error:
+        return b""
+
+
+def decode_page(text):
+    raw = decode(text)
+    try:
+        raw = zlib.decompress(raw, -15)
+    except zlib.error:
+        pass  # 압축하지 않은 데이터
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        sys.exit("페이지 정보를 읽지 못했습니다. 북마크를 다시 눌러 주세요.")
+    return data
 
 
 def main():
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("link", nargs="*")
     ap.add_argument("--b64", default="")
+    ap.add_argument("--page", default="")
     ap.add_argument("-a", "--audio", action="store_true")
     ap.add_argument("-p", "--photos", action="store_true")
     ap.add_argument("-u", "--update", action="store_true")
@@ -316,7 +362,8 @@ def main():
         install()
         return print("업데이트를 마쳤습니다.")
     load_engines()
-    url = find_link(decode_link(a.b64) or " ".join(a.link) or clipboard())
+    page = decode_page(a.page) if a.page else None
+    url = find_link(str(page.get("r"))) if page else find_link(decode(a.b64).decode(errors="replace") or " ".join(a.link) or clipboard())
     if not url:
         sys.exit("링크를 찾지 못했습니다. https:// 로 시작하는 링크를 복사한 뒤 다시 실행해 주세요.")
 
@@ -324,13 +371,18 @@ def main():
     print("끝날 때까지 이 화면을 켜 두세요.\n")
     prepare_folders()
     error = None
-    if not a.photos:
+    if page:
+        error = save_from_page(page)
+        for f in new_files():
+            if f.suffix.lower().lstrip(".") not in IMAGE_EXT:
+                make_iphone_ready(f)
+    elif not a.photos:
         error = save_video(url, a.audio)
         if not a.audio:
             for f in new_files():
                 make_iphone_ready(f)
     # 유튜브가 아니면 게시물 사진도, 아무것도 없으면 페이지 속 사진을 받는다.
-    if not a.audio and not re.search(r"(^|\.)(youtube\.com|youtu\.be)$", urlparse(url).hostname or ""):
+    if not page and not a.audio and not re.search(r"(^|\.)(youtube\.com|youtu\.be)$", urlparse(url).hostname or ""):
         if not save_gallery(url) and not new_files():
             save_page_images(url)
 
