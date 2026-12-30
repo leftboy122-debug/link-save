@@ -28,6 +28,9 @@
     if (!videos.has(url) || videos.get(url).score < score)
       videos.set(url, {kind, ref, score});
   }
+  function isPlayerSite(ref) {
+    return /^darkgg\d+\.com$/i.test(new URL(ref).hostname);
+  }
   function collect() {
     videos.clear();
     for (const [doc, win] of documents()) {
@@ -41,6 +44,9 @@
         if (u && !/\.(svg|ico)$/.test(path(u))) if (!images.has(u)) images.set(u, img);
       }
       const ref = doc.location.href;
+      // 게시물 바깥의 자동 재생 광고를 본문으로 저장하지 않는다.
+      const dedicated = isPlayerSite(ref);
+      if (dedicated && path(ref) !== '/player.html') continue;
       let area = 0;
       for (const v of doc.querySelectorAll('video')) {
         const size = v.clientWidth * v.clientHeight;
@@ -54,6 +60,7 @@
         const u = absolute(e.name, base);
         if (u && (isStream(u) || isFile(u))) remember(u, isStream(u) ? '스트리밍' : '영상 파일', ref, area, isStream(u) ? 4 : 1);
       }
+      if (dedicated) continue;
       for (const f of doc.querySelectorAll('iframe[src]')) {
         const u = absolute(f.src, base);
         let inside = false; try { inside = !!f.contentDocument; } catch {}
@@ -226,7 +233,8 @@
         a.href = frame[0]; a.target = '_blank'; a.rel = 'noopener'; items.push(a);
       }
     }
-    if (images.size) { const b = el('button', main, '이미지 합쳐서 저장'); b.onclick = saveImages; items.push(b); }
+    if (isPlayerSite(location.href) && !list.length) items.push(el('p', small, '본문 영상을 재생한 다음 다시 찾아 주세요. 보호된 영상은 저장할 수 없습니다.'));
+    if (images.size && !isPlayerSite(location.href)) { const b = el('button', main, '이미지 합쳐서 저장'); b.onclick = saveImages; items.push(b); }
     if (!items.length) items.push(el('p', small, '저장할 것을 찾지 못했습니다. 영상은 재생한 뒤 다시 눌러 주세요.'));
     const refresh = el('button', small, '영상 재생 후 다시 찾기');
     refresh.onclick = () => { collect(); home(); };

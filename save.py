@@ -123,7 +123,7 @@ def save_video(url, audio_only=False, referer=None):
     }
     if referer:
         site_root = "{0.scheme}://{0.netloc}".format(urlparse(referer))
-        options["http_headers"] = {"Referer": referer, "Origin": site_root, "User-Agent": UA}
+        options["http_headers"] = {"Referer": requests.utils.requote_uri(referer), "Origin": site_root, "User-Agent": UA}
         options["outtmpl"] = str(NEW / f"video_{time.strftime('%m%d_%H%M%S')}_%(id).20B.%(ext)s")
     if audio_only:
         options["format"] = "ba[ext=m4a]/ba/b"
@@ -218,9 +218,41 @@ def extension(url):
 
 
 def get(url, referer=None):
-    r = requests.get(url, headers={"User-Agent": UA, "Referer": referer or url}, timeout=30)
+    r = requests.get(url, headers={"User-Agent": UA, "Referer": requests.utils.requote_uri(referer or url)}, timeout=30)
     r.raise_for_status()
     return r
+
+
+def post_kind(url):
+    parts = urlparse(url)
+    host = parts.hostname or ""
+    if re.fullmatch(r"(?:[\w-]+\.)*toptoon\.com", host) and parts.path.startswith("/comic/ep_view/"):
+        return "comic"
+    if re.fullmatch(r"darkgg\d+\.com", host) and parts.path.startswith("/kor/"):
+        return "video"
+    return None
+
+
+def resolve_post(url, kind):
+    """로그인 안내나 홈 화면을 본문으로 처리하지 않는다."""
+    original = urlparse(url)
+    response = get(url)
+    final = urlparse(response.url)
+    if kind == "comic":
+        if "login" in final.path.lower() or "/alert/auth/login" in response.text.lower():
+            sys.exit(explain("login"))
+        if post_kind(response.url) != kind or final.path.rstrip("/") != original.path.rstrip("/"):
+            sys.exit("요청한 회차가 열리지 않았습니다. 사파리에서 회차와 열람 권한을 확인해 주세요.")
+    else:
+        # 확인된 도메인 이전만 처리하고 기존 쿼리나 토큰은 전달하지 않는다.
+        if (original.hostname == "darkgg12.com" and final.hostname == "darkgg13.com"
+                and final.scheme == "https" and final.path in ("", "/")):
+            response = get("https://darkgg13.com" + original.path)
+            final = urlparse(response.url)
+        if (post_kind(response.url) != kind or final.scheme != "https"
+                or unquote(final.path).rstrip("/") != unquote(original.path).rstrip("/")):
+            sys.exit("요청한 게시물 대신 다른 페이지가 열렸습니다. 본문에서 새 링크를 복사해 주세요.")
+    return response.url
 
 
 def write_image(response, number, smallest):
@@ -438,6 +470,12 @@ def main():
 
     print("링크:", url)
     print("끝날 때까지 이 화면을 켜 두세요.\n")
+    kind = post_kind(url) if not page else None
+    if kind:
+        try:
+            url = resolve_post(url, kind)
+        except requests.RequestException as exc:
+            sys.exit("본문을 확인할 수 없습니다. " + clean(exc))
     prepare_folders()
     error = None
     if page:
@@ -445,13 +483,15 @@ def main():
         for f in new_files():
             if f.suffix.lower().lstrip(".") not in IMAGE_EXT:
                 make_iphone_ready(f)
-    elif not a.photos:
+    elif not a.photos and (kind != "comic" or a.audio):
         error = save_video(url, a.audio)
         if not a.audio:
             for f in new_files():
                 make_iphone_ready(f)
     # 유튜브가 아니면 게시물 사진도, 아무것도 없으면 페이지 속 사진을 받는다.
-    if not page and not a.audio and not re.search(r"(^|\.)(youtube\.com|youtu\.be)$", urlparse(url).hostname or ""):
+    if kind == "video" and not a.photos and not new_files():
+        print("본문 영상을 받지 못했습니다. 사파리에서 영상을 재생한 뒤 ‘저장’ 즐겨찾기를 누르세요.")
+    if not page and not a.audio and (kind != "video" or a.photos) and not re.search(r"(^|\.)(youtube\.com|youtu\.be)$", urlparse(url).hostname or ""):
         if not save_gallery(url) and not new_files():
             save_page_images(url)
 
