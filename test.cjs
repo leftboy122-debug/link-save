@@ -28,6 +28,15 @@ urls.push(stream);
 assert.equal(context.scan().length, 1);
 assert.equal(context.scan()[0][1].ref, child.document.location.href);
 
+const playlist = 'https://tech.watanabealone.site/sample/master.txt';
+const iframe = window.document.querySelectorAll('iframe')[0];
+iframe.src = 'https://darkgg13.com/player.html?src='+encodeURIComponent(playlist);
+iframe.clientWidth = 1350;
+iframe.clientHeight = 720;
+assert.equal(context.scan()[0][0],playlist);
+iframe.src = 'https://example.org/player.html?src='+encodeURIComponent(playlist);
+assert(!context.scan().some(([url])=>url===playlist));
+
 async function submit(value) {
   const nodes = {url:{value}}, location = {href:'https://example.org/'};
   const document = {

@@ -22,7 +22,7 @@ import time
 import zlib
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 ROOT = Path(__file__).resolve().parent / "LinkSave"
 NEW = ROOT / "new"      # 이번에 받은 파일
@@ -114,7 +114,7 @@ def save_video(url, audio_only=False, referer=None):
         "outtmpl": str(NEW / "%(title).60B_%(id).20B.%(ext)s"),
         "noplaylist": True, "playlist_items": "1-10", "quiet": True, "no_warnings": True,
         "progress": True, "noprogress": False, "match_filter": is_picture,
-        "merge_output_format": "mp4", "concurrent_fragment_downloads": 4,
+        "skip_unavailable_fragments": False, "merge_output_format": "mp4", "concurrent_fragment_downloads": 4,
         "http_chunk_size": 10 << 20, "retries": 10, "fragment_retries": 10,
         "color": {"stdout": "no_color", "stderr": "no_color"},
         # 아이폰 사진 앱이 읽는 형식을 먼저 고른다.
@@ -233,6 +233,29 @@ def post_kind(url):
     return None
 
 
+class PlayerSource(HTMLParser):
+    """같은 사이트의 본문 플레이어가 직접 지정한 공개 재생 주소만 선택한다."""
+    source = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "iframe" or self.source:
+            return
+        frame = urlparse(urljoin(self.page_url, dict(attrs).get("src") or ""))
+        if (frame.scheme != "https" or frame.netloc != urlparse(self.page_url).netloc
+                or frame.path != "/player.html"):
+            return
+        candidate = parse_qs(frame.query).get("src", [""])[0]
+        media = urlparse(candidate)
+        if media.scheme == "https" and media.netloc == "tech.watanabealone.site":
+            self.source = candidate
+
+    def __init__(self, response):
+        super().__init__()
+        self.page_url = response.url
+        self.feed(response.text)
+        self.close()
+
+
 def resolve_post(url, kind):
     """로그인 안내나 홈 화면을 본문으로 처리하지 않는다."""
     original = urlparse(url)
@@ -252,7 +275,7 @@ def resolve_post(url, kind):
         if (post_kind(response.url) != kind or final.scheme != "https"
                 or unquote(final.path).rstrip("/") != unquote(original.path).rstrip("/")):
             sys.exit("요청한 게시물 대신 다른 페이지가 열렸습니다. 본문에서 새 링크를 복사해 주세요.")
-    return response.url
+    return response
 
 
 def write_image(response, number, smallest):
@@ -473,7 +496,8 @@ def main():
     kind = post_kind(url) if not page else None
     if kind:
         try:
-            url = resolve_post(url, kind)
+            post = resolve_post(url, kind)
+            url = post.url
         except requests.RequestException as exc:
             sys.exit("본문을 확인할 수 없습니다. " + clean(exc))
     prepare_folders()
@@ -484,7 +508,12 @@ def main():
             if f.suffix.lower().lstrip(".") not in IMAGE_EXT:
                 make_iphone_ready(f)
     elif not a.photos and (kind != "comic" or a.audio):
-        error = save_video(url, a.audio)
+        source = PlayerSource(post).source if kind == "video" else None
+        if source:
+            print("본문 플레이어에서 영상 주소를 찾았습니다.")
+            error = save_video(source, a.audio, referer=url)
+        else:
+            error = save_video(url, a.audio)
         if not a.audio:
             for f in new_files():
                 make_iphone_ready(f)

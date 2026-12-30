@@ -94,7 +94,7 @@ async function save(flag = '') {
   }
   // 링크의 특수문자가 명령으로 해석되지 않도록 base64url로 넘긴다.
   const code = btoa(String.fromCharCode(...new TextEncoder().encode(link))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  say(top ? 'a-Shell에서 확인 중입니다. 로그인이 필요하면 아래에서 회차를 열고 저장이 허용된 이미지만 ‘저장’ 즐겨찾기로 시도하세요.'
+  say(top ? 'a-Shell에서 확인 중입니다. 로그인이 필요하면 아래에서 회차를 열고 로그인하세요. 본문이 보이면 ‘저장’ 즐겨찾기를 눌러 허용된 이미지만 저장하세요.'
     : player ? 'a-Shell에서 확인 중입니다. 실패하면 아래에서 게시물을 열고 본문 영상 재생 후 ‘저장’ 즐겨찾기를 누르세요.'
     : 'a-Shell을 여는 중입니다. 열리지 않으면 아래에서 앱을 먼저 설치해 주세요.');
   run(`${flag} --b64=${code}`.trim());
@@ -103,7 +103,7 @@ $('form').onsubmit = e => { e.preventDefault(); $('url').blur(); save(); };
 document.querySelectorAll('[data-flag]').forEach(b => b.onclick = () => save(b.dataset.flag));
 $('update').onclick = () => run('-u');
 // 북마크 코드를 미리 받아 둬야 버튼을 누른 순간 바로 복사할 수 있다.
-const bookmark = fetch('bookmark.js', {cache:'no-cache'}).then(r => { if (!r.ok) throw 0; return r.text(); })
+const bookmark = fetch('bookmark.js?v=3', {cache:'no-cache'}).then(r => { if (!r.ok) throw 0; return r.text(); })
   .then(t => 'javascript:' + encodeURIComponent(t.replace(/^\s*\/\/.*$/gm, '').replace('__SCRIPT__', script)));
 let bookmarkCode = ''; bookmark.then(t => bookmarkCode = t).catch(() => {});
 $('copy').onclick = async () => {

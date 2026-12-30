@@ -31,6 +31,13 @@
   function isPlayerSite(ref) {
     return /^darkgg\d+\.com$/i.test(new URL(ref).hostname);
   }
+  function rememberPlayer(frame, ref, area) {
+    if (frame.origin !== new URL(ref).origin || frame.pathname !== '/player.html') return;
+    const source = frame.searchParams.get('src');
+    const media = source && absolute(source, frame.href);
+    if (media && new URL(media).origin === 'https://tech.watanabealone.site')
+      remember(media, '본문 스트리밍', ref, area, 6);
+  }
   function collect() {
     videos.clear();
     for (const [doc, win] of documents()) {
@@ -38,27 +45,37 @@
       const base = doc.baseURI;
       for (const img of doc.querySelectorAll('img')) {
         const lazy = img.dataset.src || img.dataset.original || img.dataset.lazySrc || img.dataset.url;
+        const sources = img.dataset.srcset || img.srcset;
         const loaded = img.complete && img.naturalWidth;
-        if (loaded && !lazy && (img.naturalWidth < 200 || img.naturalHeight < 200)) continue;
-        const u = absolute((img.srcset && biggest(img.srcset)) || lazy || img.currentSrc || img.src, base);
+        if (loaded && !lazy && !img.dataset.srcset && (img.naturalWidth < 200 || img.naturalHeight < 200)) continue;
+        const candidate = (sources && biggest(sources)) || lazy || img.currentSrc || img.src;
+        const u = candidate && absolute(candidate, base);
         if (u && !/\.(svg|ico)$/.test(path(u))) if (!images.has(u)) images.set(u, img);
       }
       const ref = doc.location.href;
       // 게시물 바깥의 자동 재생 광고를 본문으로 저장하지 않는다.
       const dedicated = isPlayerSite(ref);
-      if (dedicated && path(ref) !== '/player.html') continue;
+      if (dedicated && path(ref) !== '/player.html') {
+        for (const f of doc.querySelectorAll('iframe[src]')) {
+          const frame = absolute(f.src, base);
+          if (frame) rememberPlayer(new URL(frame), ref, Math.max(2, f.clientWidth * f.clientHeight));
+        }
+        continue;
+      }
+      const pageRef = dedicated ? new URL(ref).origin + '/player.html' : ref;
+      if (dedicated) rememberPlayer(new URL(ref), pageRef, 1);
       let area = 0;
       for (const v of doc.querySelectorAll('video')) {
         const size = v.clientWidth * v.clientHeight;
         area = Math.max(area, size);
         for (const s of [v.currentSrc, v.src, ...[...v.querySelectorAll('source')].map(x => x.src)]) {
           const u = s && absolute(s, base);
-          remember(u, !v.paused && s === v.currentSrc ? '재생 중' : '영상 파일', ref, size, s === v.currentSrc ? 5 : 2);
+          remember(u, !v.paused && s === v.currentSrc ? '재생 중' : '영상 파일', pageRef, size, s === v.currentSrc ? 5 : 2);
         }
       }
       for (const e of win.performance.getEntriesByType('resource')) {
         const u = absolute(e.name, base);
-        if (u && (isStream(u) || isFile(u))) remember(u, isStream(u) ? '스트리밍' : '영상 파일', ref, area, isStream(u) ? 4 : 1);
+        if (u && (isStream(u) || isFile(u))) remember(u, isStream(u) ? '스트리밍' : '영상 파일', pageRef, area, isStream(u) ? 4 : 1);
       }
       if (dedicated) continue;
       for (const f of doc.querySelectorAll('iframe[src]')) {
@@ -219,6 +236,10 @@
   }
 
   async function home() {
+    if (/(^|\.)toptoon\.com$/.test(location.hostname) && location.pathname.startsWith('/alert/auth/login')) {
+      show(el('p', small, '탑툰 로그인을 완료하고 회차 본문을 연 다음 ‘저장’을 다시 눌러 주세요.'));
+      return;
+    }
     const list = [...videos].sort((a,b) => b[1].score - a[1].score), items = [];
     const frame = list.find(v => v[1].kind === 'frame');
     if (list.length) {
@@ -235,6 +256,10 @@
     }
     if (isPlayerSite(location.href) && !list.length) items.push(el('p', small, '본문 영상을 재생한 다음 다시 찾아 주세요. 보호된 영상은 저장할 수 없습니다.'));
     if (images.size && !isPlayerSite(location.href)) { const b = el('button', main, '이미지 합쳐서 저장'); b.onclick = saveImages; items.push(b); }
+    if (!items.length && /(^|\.)toptoon\.com$/.test(location.hostname)) {
+      show(el('p', small, '저장할 이미지를 찾지 못했습니다. 로그인 후 회차가 열린 상태에서 다시 시도하세요. 보호된 회차는 지원하지 않습니다.'));
+      return;
+    }
     if (!items.length) items.push(el('p', small, '저장할 것을 찾지 못했습니다. 영상은 재생한 뒤 다시 눌러 주세요.'));
     const refresh = el('button', small, '영상 재생 후 다시 찾기');
     refresh.onclick = () => { collect(); home(); };
