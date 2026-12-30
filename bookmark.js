@@ -3,7 +3,7 @@
 (() => {
   const ID = 'link-save-panel';
   document.getElementById(ID)?.remove();
-  const images = new Set(), videos = new Map();
+  const images = new Map(), videos = new Map();
   const canShare = (() => { try { return navigator.canShare({files: [new File(['x'], 'x.jpg', {type: 'image/jpeg'})]}); } catch { return false; } })();
 
   const absolute = (u, base) => { try { const x = new URL(u, base); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
@@ -31,7 +31,7 @@
         const loaded = img.complete && img.naturalWidth;
         if (loaded && !lazy && (img.naturalWidth < 200 || img.naturalHeight < 200)) continue;
         const u = absolute((img.srcset && biggest(img.srcset)) || lazy || img.currentSrc || img.src, base);
-        if (u && !/\.(svg|ico)$/.test(path(u))) images.add(u);
+        if (u && !/\.(svg|ico)$/.test(path(u))) if (!images.has(u)) images.set(u, img);
       }
       for (const v of doc.querySelectorAll('video')) {
         for (const s of [v.currentSrc, v.src, ...[...v.querySelectorAll('source')].map(x => x.src)]) {
@@ -51,6 +51,14 @@
     }
   }
 
+  // 늦게 불러온 이미지가 섞여도 화면에 보이는 순서대로 이어 붙인다.
+  function ordered() {
+    const list = [...images];
+    if (list.every(([, e]) => e.isConnected && e.ownerDocument === document))
+      list.sort((a, b) => a[1].compareDocumentPosition(b[1]) & 4 ? -1 : 1);
+    return list.map(([u]) => u);
+  }
+
   // ---------- a-Shell로 넘기기 ----------
   async function appLink(data) {
     let bytes = new TextEncoder().encode(JSON.stringify(data));
@@ -62,89 +70,156 @@
     return 'ashell:' + encodeURIComponent(`curl -sfL __SCRIPT__ -o ~/Documents/save.py\npython3 ~/Documents/save.py --page=${code}`);
   }
 
-  // ---------- 화면 ----------
-  function el(tag, style, text) { const e = document.createElement(tag); Object.assign(e.style, style); if (text) e.textContent = text; return e; }
-  const button = {display: 'block', width: '100%', boxSizing: 'border-box', margin: '8px 0 0', padding: '14px', border: '1px solid #d9ddd8', borderRadius: '12px', background: '#fff', color: '#1b211e', font: '600 16px/1.3 -apple-system,sans-serif', textAlign: 'center', textDecoration: 'none'};
-  const main = {...button, background: '#0b6b4f', color: '#fff', borderColor: '#0b6b4f'};
-  const note = {margin: '10px 0 0', font: '14px/1.5 -apple-system,sans-serif', color: '#5c6660', overflowWrap: 'anywhere'};
-  const panel = el('div', {position: 'fixed', left: '0', right: '0', bottom: '0', zIndex: '2147483647', maxHeight: '75vh', overflowY: 'auto', boxSizing: 'border-box', padding: '16px 16px 32px', background: '#f4f5f2', color: '#1b211e', borderTop: '1px solid #d9ddd8', borderRadius: '18px 18px 0 0', textAlign: 'left'});
-  panel.id = ID;
-  const add = (tag, style, text) => { const e = el(tag, style, text); panel.append(e); return e; };
-
-  async function draw() {
-    panel.replaceChildren();
-    const referer = location.href;
-    add('div', {font: '700 18px/1.4 -apple-system,sans-serif'}, '링크 저장');
-    const list = [...videos].slice(0, 8);
-    let n = 0;
-    for (const [u, kind] of list) {
-      const host = new URL(u).hostname;
-      if (kind === 'frame') {
-        const a = add('a', button, `끼워 넣은 영상 저장 (${host})`);
-        a.href = await appLink({r: referer, v: [u]});
-        const open = add('a', note, '위 버튼이 안 되면 여기를 눌러 플레이어만 연 뒤, 재생하고 북마크를 다시 누르세요.');
-        open.href = u;
-      } else if (isFile(u) && canShare && new URL(u).origin === location.origin) {
-        shareButton(`영상 ${++n} 저장`, [u], main); // 같은 사이트의 파일은 로그인된 상태 그대로 받는다
-      } else {
-        add('a', n ? button : main, `영상 ${++n} 저장 (${kind})`).href = await appLink({r: referer, v: [u]});
+  // ---------- 이미지 합치기 ----------
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  function plan(sizes, width, area) {
+    const limit = Math.min(65000, Math.floor(area / width)), groups = [[]];
+    let used = 0;
+    sizes.forEach(([w, h], n) => {
+      const height = Math.min(limit, Math.max(1, Math.round(h * width / w)));
+      if (groups.at(-1).length && used + height > limit) { groups.push([]); used = 0; }
+      groups.at(-1).push([n, height]); used += height;
+    });
+    return groups;
+  }
+  async function draw(blobs, width, group) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width; canvas.height = group.reduce((s, g) => s + g[1], 0);
+    const c = canvas.getContext('2d');
+    try {
+      if (!c) return null;
+      c.fillStyle = '#fff'; c.fillRect(0, 0, canvas.width, canvas.height);
+      if (c.getImageData(width - 1, canvas.height - 1, 1, 1).data[0] !== 255) return null; // 기기 한도를 넘었다
+      let y = 0;
+      for (const [n, h] of group) { const bmp = await createImageBitmap(blobs[n]); c.drawImage(bmp, 0, y, width, h); bmp.close(); y += h; }
+      return await new Promise(r => canvas.toBlob(r, 'image/jpeg', .88));
+    } catch { return null; } finally { canvas.width = canvas.height = 0; }
+  }
+  async function combine(all) {
+    const blobs = [], sizes = [];
+    for (const b of all) try { const bmp = await createImageBitmap(b); blobs.push(b); sizes.push([bmp.width, bmp.height]); bmp.close(); } catch {}
+    if (!blobs.length) return [];
+    const middle = Math.min(1440, sizes.map(s => s[0]).sort((a, b) => a - b)[sizes.length >> 1]);
+    for (const area of [60e6, 16.7e6, 8e6]) { // 아이폰 기종마다 한 장에 담을 수 있는 크기가 다르다
+      let width = middle, groups = plan(sizes, width, area);
+      if (groups.length > 1 && width > 800) groups = plan(sizes, width = 800, area);
+      const files = [];
+      for (const g of groups) {
+        const blob = await draw(blobs, width, g);
+        if (!blob) break;
+        files.push(new File([blob], `merged_${files.length + 1}.jpg`, {type: 'image/jpeg'}));
       }
+      if (files.length === groups.length) return files;
     }
-    if (!list.length) add('p', note, '영상을 찾지 못했습니다. 영상을 재생한 뒤 북마크를 다시 눌러 주세요.');
-    if (images.size) {
-      if (canShare) shareButton(`사진 ${images.size}장 저장`, [...images], list.length ? button : main);
-      else add('a', button, `사진 ${images.size}장 저장`).href = await appLink({r: referer, i: [...images]});
-    }
-    const more = add('button', button, '끝까지 내려서 사진 더 찾기');
-    more.onclick = async () => {
-      more.disabled = true;
-      panel.replaceChildren(more); // 찾는 동안에는 저장 버튼을 치운다
-      for (let i = 0, still = 0; i < 400 && still < 5; i++) {
-        const before = scrollY;
-        scrollBy(0, innerHeight * .8);
-        await new Promise(r => setTimeout(r, 250));
-        still = scrollY === before ? still + 1 : 0;
-        collect(); more.textContent = `찾는 중... 사진 ${images.size}장`;
-      }
-      draw();
-    };
-    add('button', button, '닫기').onclick = () => panel.remove();
+    return [];
   }
 
-  // 페이지 안에서 바로 받아 한 번에 공유한다. 사이트가 막은 것은 a-Shell로 넘긴다.
-  function shareButton(label, urls, style) {
-    const b = add('button', style, label);
-    const status = add('p', {...note, display: 'none'});
-    b.onclick = async () => {
-      b.disabled = true;
-      const files = [], failed = [];
-      for (const [i, u] of urls.entries()) {
-        b.textContent = `받는 중 ${i + 1}/${urls.length}`;
+  // ---------- 화면 ----------
+  function el(tag, style, text) { const e = document.createElement(tag); Object.assign(e.style, style); if (text) e.textContent = text; return e; }
+  const font = '-apple-system,sans-serif';
+  const small = {display: 'block', width: '100%', boxSizing: 'border-box', margin: '10px 0 0', padding: '10px', border: '0', background: 'none', color: '#5c6660', font: `15px/1.4 ${font}`, textAlign: 'center', textDecoration: 'none'};
+  const main = {...small, padding: '17px', borderRadius: '14px', background: '#0b6b4f', color: '#fff', font: `600 18px/1.3 ${font}`};
+  const panel = el('div', {position: 'fixed', left: '0', right: '0', bottom: '0', zIndex: '2147483647', maxHeight: '75vh', overflowY: 'auto', boxSizing: 'border-box', padding: '8px 16px 28px', background: '#f4f5f2', color: '#1b211e', borderTop: '1px solid #d9ddd8', borderRadius: '18px 18px 0 0'});
+  panel.id = ID;
+  const show = (...items) => panel.replaceChildren(...items, close);
+  const close = el('button', small, '닫기');
+  close.onclick = () => { stop = true; panel.remove(); };
+  let stop = false;
+
+  async function get(u) {
+    let r;
+    try { r = await fetch(u, {credentials: 'include'}); } catch { r = await fetch(u); }
+    const blob = await r.blob();
+    if (!r.ok || !/^(image|video)\//.test(blob.type) || /svg/.test(blob.type)) throw 0;
+    return blob;
+  }
+  function shareNow(files, label) {
+    const go = el('button', main, label);
+    go.onclick = () => navigator.share({files}).catch(e => { if (e.name !== 'AbortError') go.textContent = '다시 눌러 주세요'; });
+    return go;
+  }
+
+  async function videoButton([u, kind], label) {
+    if (canShare && isFile(u) && new URL(u).origin === location.origin) {
+      const b = el('button', main, label); // 같은 사이트의 파일은 로그인된 상태 그대로 받는다
+      b.onclick = async () => {
+        b.disabled = true; b.textContent = '받는 중...';
         try {
-          let r;
-          try { r = await fetch(u, {credentials: 'include'}); } catch { r = await fetch(u); }
-          const blob = await r.blob();
-          if (!r.ok || !/^(image|video)\//.test(blob.type) || /svg/.test(blob.type)) throw 0;
-          const ext = blob.type.split('/')[1].replace('jpeg', 'jpg').replace('quicktime', 'mov');
-          files.push(new File([blob], `save_${String(i + 1).padStart(3, '0')}.${ext}`, {type: blob.type}));
-        } catch { failed.push(u); }
+          const blob = await get(u);
+          const ext = blob.type === 'video/quicktime' ? 'mov' : blob.type.split('/')[1];
+          show(shareNow([new File([blob], 'video.' + ext, {type: blob.type})], '사진 앱에 저장'));
+        } catch { const a = el('a', main, 'a-Shell로 저장'); a.href = await appLink({r: location.href, v: [u]}); show(a); }
+      };
+      return b;
+    }
+    const a = el('a', main, label);
+    a.href = await appLink({r: location.href, v: [u]});
+    return a;
+  }
+
+  // 끝까지 내려 이미지를 모두 불러오고, 받아서 합친 뒤 저장 버튼을 보여 준다.
+  async function saveImages() {
+    const b = el('button', main), enough = el('button', small, '여기까지만 저장');
+    let done = false; enough.onclick = () => { done = true; };
+    b.disabled = true; show(b, enough);
+    const start = scrollY;
+    for (let i = 0, still = 0; i < 400 && still < 5 && !done && !stop && images.size < 300; i++) {
+      const before = scrollY;
+      scrollBy(0, innerHeight * .8);
+      await sleep(250);
+      still = scrollY === before ? still + 1 : 0;
+      collect(); b.textContent = `이미지 찾는 중... ${images.size}장`;
+    }
+    scrollTo(0, start);
+    if (stop) return;
+    const urls = ordered().slice(0, 300), blobs = [];
+    show(b);
+    let next = 0, count = 0, failed = 0;
+    if (canShare) await Promise.all(Array.from({length: 6}, async () => {
+      while (next < urls.length && !stop) {
+        const n = next++;
+        try { blobs[n] = await get(urls[n]); } catch { failed++; }
+        b.textContent = `받는 중 ${++count}/${urls.length}`;
       }
-      b.style.display = 'none';
+    }));
+    if (stop) return;
+    const good = blobs.filter(Boolean), items = [];
+    if (failed || !canShare) { // 사이트가 막은 이미지가 있으면 a-Shell에서 통째로 받아 합친다
+      const a = el('a', main, `이미지 ${urls.length}장 합쳐서 저장 (a-Shell)`);
+      a.href = await appLink({r: location.href, i: urls});
+      items.push(a);
+    }
+    if (good.length) {
+      b.textContent = '합치는 중...'; await sleep(50);
+      const files = await combine(good);
       if (files.length) {
-        const go = el('button', main, `${files.length}개 사진 앱에 저장`);
-        go.onclick = () => navigator.share({files}).catch(e => { if (e.name !== 'AbortError') { status.style.display = 'block'; status.textContent = '공유 창을 열지 못했습니다. 버튼을 다시 눌러 주세요.'; } });
-        b.before(go);
+        const label = files.length > 1 ? `이미지 파일 ${files.length}개로 저장` : '사진 앱에 저장';
+        items.push(shareNow(files, failed ? `받은 ${good.length}장만 합쳐서 저장` : label));
       }
-      if (failed.length) {
-        const video = isFile(urls[0]);
-        const a = el('a', files.length ? button : main, `${files.length ? '나머지 ' : ''}${failed.length}개 a-Shell로 저장`);
-        a.href = await appLink({r: location.href, [video ? 'v' : 'i']: failed});
-        b.before(a);
+    }
+    show(...(items.length ? items : [el('p', small, '이미지를 합치지 못했습니다. 페이지를 새로고침한 뒤 다시 해 주세요.')]));
+  }
+
+  async function home() {
+    const list = [...videos].slice(0, 8), items = [];
+    if (list.length) {
+      items.push(await videoButton(list[0], '영상 저장'));
+      if (list.length > 1) {
+        const other = el('button', small, `다른 영상 ${list.length - 1}개 보기`);
+        other.onclick = async () => show(...await Promise.all(list.map((v, n) => videoButton(v, `영상 ${n + 1} (${new URL(v[0]).hostname})`))));
+        items.push(other);
       }
-    };
+      if (list[0][1] === 'frame') {
+        const a = el('a', small, '안 되면: 플레이어만 열어 재생한 뒤 다시 누르기');
+        a.href = list[0][0]; items.push(a);
+      }
+    }
+    if (images.size) { const b = el('button', main, '이미지 합쳐서 저장'); b.onclick = saveImages; items.push(b); }
+    if (!items.length) items.push(el('p', small, '저장할 것을 찾지 못했습니다. 영상은 재생한 뒤 다시 눌러 주세요.'));
+    show(...items);
   }
 
   collect();
   (document.fullscreenElement || document.body).append(panel);
-  draw();
+  home();
 })();

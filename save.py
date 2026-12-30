@@ -30,6 +30,7 @@ OLD = ROOT / "old"      # 지난번에 받은 파일. 7일 뒤 지운다.
 IMAGE_EXT = {"jpg", "jpeg", "png", "gif", "webp", "avif", "heic"}
 VIDEO_EXT = {"mp4", "mov", "m4v"}
 MAX_IMAGES = 300
+MAX_HEIGHT, MAX_PIXELS = 65_000, 60_000_000  # JPEG 한 장이 담을 수 있는 높이와 메모리 한도
 MIN_IMAGE_BYTES = 15_000  # 아이콘, 버튼 그림은 건너뛴다
 UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 "
       "(KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1")
@@ -281,6 +282,74 @@ def save_from_page(data):
     return error
 
 
+# ---------- 이미지 합치기 ----------
+
+def natural(path):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", path.name)]
+
+
+def plan(sizes, width):
+    """같은 폭으로 맞춰 위에서 아래로 이을 때, 파일별로 들어갈 (번호, 높이) 묶음."""
+    limit = min(MAX_HEIGHT, MAX_PIXELS // width)
+    groups, used = [[]], 0
+    for n, (w, h) in enumerate(sizes):
+        height = min(limit, max(1, round(h * width / w)))
+        if groups[-1] and used + height > limit:
+            groups.append([])
+            used = 0
+        groups[-1].append((n, height))
+        used += height
+    return groups
+
+
+def combine_images():
+    """받은 사진을 순서대로 세로로 이어 붙인다. 원본은 old 폴더로 옮긴다."""
+    files = sorted((f for f in new_files() if f.suffix.lower().lstrip(".") in IMAGE_EXT), key=natural)
+    if len(files) < 2:
+        return
+    try:
+        from PIL import Image
+    except ImportError:
+        print("이미지를 합치는 도구가 없어 따로 저장합니다.")
+        return
+    usable, sizes = [], []
+    for f in files:
+        try:
+            with Image.open(f) as im:
+                sizes.append(im.size)
+            usable.append(f)
+        except OSError:
+            print("합치지 못한 사진:", f.name)
+    if len(usable) < 2:
+        return
+    print(f"사진 {len(usable)}장을 합치는 중...")
+    width = min(1440, sorted(w for w, _ in sizes)[len(sizes) // 2])
+    groups = plan(sizes, width)
+    if len(groups) > 1 and width > 800:
+        width = 800
+        groups = plan(sizes, width)
+    stamp, made = time.strftime("%m%d_%H%M%S"), []
+    try:
+        for part, group in enumerate(groups, 1):
+            sheet = Image.new("RGB", (width, sum(h for _, h in group)), "white")
+            y = 0
+            for n, height in group:
+                with Image.open(usable[n]) as im:
+                    im = im.convert("RGBA").resize((width, height), Image.LANCZOS)
+                    sheet.paste(im, (0, y), im)
+                y += height
+            out = NEW / f"merged_{stamp}_{part}.jpg"
+            made.append(out)
+            sheet.save(out, quality=88)
+    except (OSError, MemoryError) as e:
+        for out in made:
+            out.unlink(missing_ok=True)
+        print("합치지 못해 따로 저장합니다:", clean(e))
+        return
+    for f in usable:
+        f.replace(OLD / f.name)
+
+
 # ---------- 실행 ----------
 
 def explain(error):
@@ -386,6 +455,7 @@ def main():
         if not save_gallery(url) and not new_files():
             save_page_images(url)
 
+    combine_images()
     simple_names()
     files = sorted(new_files())
     if not files:
